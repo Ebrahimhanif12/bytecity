@@ -1,27 +1,4 @@
-"""Night Watch - turns a ruleset (English rule texts) into compiled rules (Rule Language 1).
 
-How one rule text is compiled:
-  1. OUTCOME (decision, reason, freeze, stop) is read with regular expressions,
-     because the desk always uses the same fixed words for it (Rule Language 1.7,
-     outcome table). Only if a part cannot be found do we ask the LLM for it.
-  2. CONDITION ("when") is translated by the OpenAI chat API with a fixed system
-     prompt: keyword table + operators + every convention of Rule Language 1.7.
-  3. The LLM output is validated (clean_condition): known operators only, unknown
-     fact names become "undefined" (always missing), at most MAX_DEPTH levels.
-
-All enabled rules of a ruleset are compiled in parallel. Results are cached by
-rule text, and identical texts that are compiling right now share one API call.
-If any enabled rule cannot be compiled in time -> CompileError -> 422
-COMPILATION_FAILED (Rule Language 1.8).
-
-A compiled rule (Rule Language 1.1):
-    {"id": str, "when": condition,
-     "then": {"decision": "APPROVE"|"HOLD"|"DECLINE", "reason": str, "freeze": bool},
-     "stop": bool}
-
-Environment: OPENAI_API_KEY (required), OPENAI_MODEL (default gpt-4.1-mini),
-OPENAI_REASONING_EFFORT (optional, only for reasoning models, e.g. "minimal").
-"""
 import asyncio
 import json
 import logging
@@ -39,7 +16,7 @@ COMPILE_DEADLINE_S = 6.0      # whole ruleset; the request must answer within 8 
 MIN_TIME_FOR_CALL_S = 0.8     # do not start an API call with less time than this left
 MAX_DEPTH = 6                 # 5 levels of nesting + the leaf (Rule Language 1.1)
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
-DEFAULT_MODEL = "gpt-4.1-mini"
+DEFAULT_MODEL = "gpt-4.1"
 
 DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 REASONS = {"ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM", "CARD_TESTING",
