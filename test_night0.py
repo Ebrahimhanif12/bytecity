@@ -3,8 +3,8 @@
 Usage:  python test_night0.py [Night_Watch_Night_0.json]
 
 TEST FIXTURE ONLY: the compiled rules below are the ones Rule Language 1.7 shows
-for P-03. They are injected into compiler.compile_text for this test; the server
-never uses them.
+for P-03. They are passed to compiler.compile_ruleset_with for this test; the
+server never uses them (it compiles with the LLM, see test_compiler.py).
 """
 import json
 import os
@@ -35,13 +35,16 @@ R_ATO_03 = {
 FIXTURE = {"R-ATO-02": R_ATO_02, "R-ATO-03": R_ATO_03}  # same R-ATO-02 in R-1 and R-2
 
 
+def compile_fixture(raw_ruleset):
+    """Test fixture only: sort/filter with compiler.py, rule bodies from FIXTURE."""
+    return compiler.compile_ruleset_with(raw_ruleset, lambda rule_id, text: FIXTURE[rule_id])
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "Night_Watch_Night_0.json")
     with open(path, encoding="utf-8") as f:
         night_file = json.load(f)
-
-    compiler.compile_text = lambda rule_id, text: FIXTURE[rule_id]  # test fixture only
 
     night = engine.Night()
     answered = {}
@@ -50,7 +53,13 @@ def main():
     for delivery in sorted(night_file["deliveries"], key=lambda d: d["event"]["seq"]):
         seq = delivery["event"]["seq"]
         if seq not in answered:
-            answered[seq] = night.process(delivery["event"])
+            event = delivery["event"]
+            compiled = None
+            if event["type"] == "SESSION_START":
+                compiled = compile_fixture(event["config"]["rules"])
+            elif event["type"] == "RULES_UPDATE":
+                compiled = compile_fixture(event["rules"])
+            answered[seq] = night.process(event, compiled)
         status, body = answered[seq]
         checks, failures = compare(delivery, status, body)
         failures_total += len(failures)

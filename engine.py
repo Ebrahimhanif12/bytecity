@@ -1,8 +1,10 @@
 """Night Watch - the bank of one night: accounts, ledger, holds, freezes, history.
 
-Night.process(event) is called by main.py exactly once per seq, in seq order,
-for valid events only. It returns (status, body). It never awaits, so it runs
-atomically inside the session lock.
+Night.process(event, compiled) is called by main.py exactly once per seq, in seq
+order, for valid events only. It returns (status, body). It never awaits, so it
+runs atomically inside the session lock. For SESSION_START and RULES_UPDATE,
+main.py compiles the ruleset BEFORE the event's turn and passes the result in
+`compiled` (a compiler.CompiledRuleset, or None if compilation failed).
 
 Money pipeline: Problem Statement 10.2. Holds: 10.3. Verdicts: 10.4. Freeze: 10.5.
 """
@@ -52,12 +54,12 @@ class Night:
         self.fraud_payees: set[str] = set()     # payees confirmed by a FRAUD verdict
 
     # ------------------------------------------------------------------ entry
-    def process(self, event: dict):
+    def process(self, event: dict, compiled=None):
         kind = event["type"]
         if kind == "SESSION_START":
-            status, body = self._session_start(event)
+            status, body = self._session_start(event, compiled)
         elif kind == "RULES_UPDATE":
-            status, body = self._install_rules(event["rules"], first=False)
+            status, body = self._install_rules(event["rules"], compiled, first=False)
         elif kind == "ANALYST_VERDICT":
             status, body = self._verdict(event)
         elif kind in MONEY_EVENTS:
@@ -70,7 +72,7 @@ class Night:
         return status, body
 
     # ------------------------------------------------------------ non-money
-    def _session_start(self, event: dict):
+    def _session_start(self, event: dict, compiled):
         if self.started:  # a second SESSION_START in the same night changes nothing
             return 200, ack_body()
         self.started = True
@@ -80,18 +82,17 @@ class Night:
         self.hold_capacity = config["hold_capacity_per_hour"]
         for a in config["accounts"]:
             self.accounts[a["account_id"]] = Account(a["account_id"], a["customer_id"], a["balance"])
-        return self._install_rules(config["rules"], first=True)
+        return self._install_rules(config["rules"], compiled, first=True)
 
-    def _install_rules(self, raw_ruleset: dict, first: bool):
+    def _install_rules(self, raw_ruleset: dict, compiled, first: bool):
         """Rule Language 1.8: on failure answer 422; the event still takes its turn."""
-        try:
-            self.ruleset = compiler.compile_ruleset(raw_ruleset)
+        if compiled is not None:
+            self.ruleset = compiled
             return 200, ack_body()
-        except compiler.CompileError:
-            if first:  # night exists, no rules: every event gets the default
-                self.ruleset = compiler.default_only(raw_ruleset)
-            # after a failed RULES_UPDATE the previous ruleset stays in force
-            return 422, {"error": "COMPILATION_FAILED"}
+        if first:  # failed SESSION_START: night exists, no rules, every event gets the default
+            self.ruleset = compiler.default_only(raw_ruleset)
+        # failed RULES_UPDATE: the previous ruleset stays in force
+        return 422, {"error": "COMPILATION_FAILED"}
 
     def _verdict(self, event: dict):
         """Problem Statement 10.4."""

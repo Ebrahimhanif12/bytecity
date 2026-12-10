@@ -70,6 +70,7 @@ def login(t, success, device="D-1", customer="C-1"):
 
 def new_night(history=()):
     night = engine.Night()
+    empty = {"version": "v", "default": {"decision": "APPROVE", "reason": "NONE"}, "rules": []}
     night.process({"session_id": "T", "seq": 1, "type": "SESSION_START", "ts": at(-600),
                    "received_at": at(-600), "config": {
                        "night_start": at(-600), "night_end": at(600), "hold_capacity_per_hour": 5,
@@ -77,8 +78,7 @@ def new_night(history=()):
                        "accounts": [{"account_id": "A-1", "customer_id": "C-1", "balance": 50000},
                                     {"account_id": "A-2", "customer_id": "C-2", "balance": 50000},
                                     {"account_id": "A-3", "customer_id": "C-3", "balance": 50000}],
-                       "rules": {"version": "v", "default": {"decision": "APPROVE", "reason": "NONE"},
-                                 "rules": []}}})
+                       "rules": empty}}, compiler.compile_ruleset_with(empty, None))
     night.history.extend(history)
     return night
 
@@ -363,15 +363,10 @@ def rule(rule_id, when, decision="HOLD", reason="NONE", stop=False, freeze=False
 
 
 def compiled(raw_rules, fixtures):
-    """Compile through compiler.py with a fixture compile_text (tests ordering + enabled)."""
-    original = compiler.compile_text
-    compiler.compile_text = lambda rule_id, text: fixtures[rule_id]
-    try:
-        return compiler.compile_ruleset({"version": "t", "default": {"decision": "APPROVE",
-                                                                     "reason": "NONE"},
-                                         "rules": raw_rules})
-    finally:
-        compiler.compile_text = original
+    """Compile through compiler.py with fixture rule bodies (tests ordering + enabled)."""
+    return compiler.compile_ruleset_with(
+        {"version": "t", "default": {"decision": "APPROVE", "reason": "NONE"}, "rules": raw_rules},
+        lambda rule_id, text: fixtures[rule_id])
 
 
 TRUE = {"all": []}
@@ -435,17 +430,13 @@ def test_pipeline_facts_and_untouched_balance():
     night = new_night()
     night.process(login(at(0), False))
     night.process(login(at(1), False))
-    original = compiler.compile_text
-    compiler.compile_text = lambda rule_id, text: rule(
+    raw = {"version": "v2", "default": {"decision": "APPROVE", "reason": "NONE"},
+           "rules": [{"id": "R", "priority": 1, "enabled": True, "text": "..."}]}
+    ruleset = compiler.compile_ruleset_with(raw, lambda rule_id, text: rule(
         rule_id, {"all": [{"fact": "f.failed_logins_45m", "op": "gte", "value": 2},
                           {"fact": "account.balance", "op": "gte", "value": 50000}]},
-        "HOLD", "ACCOUNT_TAKEOVER")
-    try:
-        night.process(ev("RULES_UPDATE", at(2), rules={
-            "version": "v2", "default": {"decision": "APPROVE", "reason": "NONE"},
-            "rules": [{"id": "R", "priority": 1, "enabled": True, "text": "..."}]}))
-    finally:
-        compiler.compile_text = original
+        "HOLD", "ACCOUNT_TAKEOVER"))
+    night.process(ev("RULES_UPDATE", at(2), rules=raw), ruleset)
     status, body = night.process(transfer(at(3), amount=50000))
     assert body["decision"] == "HOLD" and body["balance_after"] == 0
     assert body["facts"] == {"f.failed_logins_45m": 2, "account.balance": 50000}

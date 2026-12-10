@@ -5,6 +5,8 @@ This file does three things:
   2. per-session ordering: events are processed strictly in seq order,
      a missing seq is given up after config.gap_timeout_ms (sections 6, 6.2) -> Session
   3. idempotency: duplicates get the stored answer, different payloads get 409
+  4. SESSION_START / RULES_UPDATE: the ruleset is compiled (compiler.py, async)
+     while the event already holds its place in the queue      -> Session._compile
 
 The bank logic itself (balances, holds, rules) lives in engine.py.
 
@@ -19,6 +21,7 @@ from datetime import date, datetime
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+import compiler
 import engine
 
 log = logging.getLogger("nightwatch")
@@ -227,12 +230,28 @@ STALE_SEQ = (409, {"error": "STALE_SEQ"})
 
 
 class Pending:
-    """A valid event waiting for its turn. Every request for it awaits `future`."""
+    """A valid event waiting for its turn. Every request for it awaits `future`.
 
-    def __init__(self, canon: str, event: dict, future: asyncio.Future):
+    ready=False means its ruleset is still compiling: draining stops here, and
+    because the seq is present in `pending` the gap timer never gives it up.
+    """
+
+    def __init__(self, canon: str, event: dict, future: asyncio.Future, ready: bool = True):
         self.canon = canon
         self.event = event
         self.future = future
+        self.ready = ready
+        self.compiled = None            # CompiledRuleset, or None if compilation failed
+        self.compile_task = None
+
+
+def ruleset_of(event: dict):
+    """The English ruleset an event carries, or None (SESSION_START / RULES_UPDATE only)."""
+    if event["type"] == "SESSION_START":
+        return event["config"]["rules"]
+    if event["type"] == "RULES_UPDATE":
+        return event["rules"]
+    return None
 
 
 class Session:
@@ -262,7 +281,11 @@ class Session:
                 future = waiting.future
             else:
                 future = asyncio.get_running_loop().create_future()
-                self.pending[seq] = Pending(canon, event, future)
+                raw_ruleset = ruleset_of(event)
+                entry = Pending(canon, event, future, ready=raw_ruleset is None)
+                self.pending[seq] = entry  # registered at once: never given up while compiling
+                if raw_ruleset is not None:
+                    entry.compile_task = asyncio.create_task(self._compile(entry, raw_ruleset))
                 self._drain()
 
         if not future.done():
@@ -273,57 +296,96 @@ class Session:
                     self._force_until(seq, future)
         return future.result()
 
+    async def _compile(self, entry: Pending, raw_ruleset: dict):
+        """Compile outside the lock (it awaits the API), then mark ready and drain."""
+        try:
+            compiled = await asyncio.wait_for(compiler.compile_ruleset(raw_ruleset),
+                                              compiler.COMPILE_DEADLINE_S + 0.5)
+        except Exception as e:  # CompileError, timeout, anything: 422 (Rule Language 1.8)
+            log.warning("seq %s: COMPILATION_FAILED: %s", entry.event["seq"], e)
+            compiled = None
+        async with self.lock:
+            if entry.ready:
+                return  # the 8 s safety net already decided this one
+            entry.compiled, entry.ready = compiled, True
+            self._drain()
+
     # -- everything below is only called while holding self.lock --------------
 
     def _drain(self):
-        """Process every waiting event whose turn has come, then fix the gap timer."""
-        while self.next_seq in self.pending:
+        """Process every waiting event whose turn has come, then fix the gap timer.
+
+        Stops at a missing seq or at an entry whose ruleset is still compiling.
+        """
+        while True:
+            if self.next_seq in self.given_up:  # skipped for good
+                self.next_seq += 1
+                continue
+            entry = self.pending.get(self.next_seq)
+            if entry is None or not entry.ready:
+                break
             seq = self.next_seq
-            waiting = self.pending.pop(seq)
-            status, body = self._process(waiting.event)
-            self.results[seq] = (waiting.canon, status, body)
-            waiting.future.set_result((status, body))
+            del self.pending[seq]
+            status, body = self._process(entry)
+            self.results[seq] = (entry.canon, status, body)
+            entry.future.set_result((status, body))
             self.next_seq += 1
         self._update_gap_timer()
 
-    def _process(self, event: dict):
+    def _process(self, entry: Pending):
         try:
-            return self.night.process(event)
+            return self.night.process(entry.event, entry.compiled)
         except Exception:  # a bug must not block the rest of the night
-            log.exception("engine failed on seq %s", event.get("seq"))
+            log.exception("engine failed on seq %s", entry.event.get("seq"))
             return 500, {"error": "INTERNAL_ERROR"}
 
-    def _give_up(self, seq: int):
-        self.given_up.add(seq)
-        self.next_seq = seq + 1
+    def _first_gap(self):
+        """The lowest missing seq that some waiting event is stuck behind, or None.
+
+        A seq whose ruleset is compiling is not missing (it is in `pending`), so a
+        lost event right after a RULES_UPDATE is timed while the compile runs.
+        """
+        if not self.pending:
+            return None
+        seq = self.next_seq
+        highest = min(max(self.pending), self.next_seq + 100_000)  # bound the loop
+        while seq < highest:
+            if seq not in self.pending and seq not in self.given_up:
+                return seq
+            seq += 1
+        return None
 
     def _update_gap_timer(self):
-        """A later seq is waiting but next_seq is missing -> a timer must run for next_seq."""
-        someone_waiting = bool(self.pending)  # after _drain, all of them are > next_seq
-        if someone_waiting and self.gap_seq == self.next_seq:
+        """Section 6.2: a missing seq with a later one waiting gets gap_timeout_ms, then is given up."""
+        gap = self._first_gap()
+        if gap is not None and gap == self.gap_seq:
             return  # the timer for this gap is already running
         if self.gap_task is not None and self.gap_task is not asyncio.current_task():
             self.gap_task.cancel()
         self.gap_task, self.gap_seq = None, None
-        if someone_waiting:
-            self.gap_seq = self.next_seq
-            self.gap_task = asyncio.create_task(self._gap_timer(self.next_seq))
+        if gap is not None:
+            self.gap_seq = gap
+            self.gap_task = asyncio.create_task(self._gap_timer(gap))
 
     async def _gap_timer(self, seq: int):
         await asyncio.sleep(self.night.gap_timeout_ms / 1000)
         async with self.lock:
-            if self.gap_seq != seq or self.next_seq != seq or seq in self.pending:
+            if self.gap_seq != seq or seq in self.pending or seq < self.next_seq:
                 return  # the gap was filled meanwhile
             self.gap_task, self.gap_seq = None, None
             log.info("gave up seq %s", seq)
-            self._give_up(seq)
+            self.given_up.add(seq)  # never enters history; a late copy gets STALE_SEQ
             self._drain()
 
     def _force_until(self, seq: int, future: asyncio.Future):
-        """Safety net near the 8 s limit: give up every missing seq before `seq`."""
+        """Safety net near the 8 s limit: give up every missing seq before `seq`,
+        and fail any compile that is still running (422)."""
         while not future.done() and self.next_seq <= seq:
-            if self.next_seq not in self.pending:
-                self._give_up(self.next_seq)
+            entry = self.pending.get(self.next_seq)
+            if entry is None:
+                self.given_up.add(self.next_seq)
+            elif not entry.ready:
+                entry.ready = True  # compiled stays None -> COMPILATION_FAILED
             self._drain()
 
 
