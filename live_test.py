@@ -23,9 +23,7 @@ T0 = datetime(2026, 12, 10, 22, 0, 0, tzinfo=DHAKA)
 HTTP_TIMEOUT_S = 15
 LIMIT_S = 8.0
 
-# =============================================================================
 # HTTP + bookkeeping
-# =============================================================================
 
 PASSED, FAILED = [0], [0]
 LATENCIES = []  # every request's time, checked against the 8 s limit per scenario
@@ -101,9 +99,7 @@ def sid(name):
     return f"LIVE-{RUN}-{name}"
 
 
-# =============================================================================
 # Event builders
-# =============================================================================
 
 def ts(minutes=0, seconds=0):
     return (T0 + timedelta(minutes=minutes, seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S+06:00")
@@ -153,9 +149,7 @@ def check_ack(name, result):
                actions=[])
 
 
-# =============================================================================
 # Scenarios
-# =============================================================================
 
 def scenario_concurrency():
     s = sid("rush")
@@ -325,31 +319,24 @@ def scenario_rules():
                  "minutes before this one, hold it for the analysts as a social engineering scam, "
                  "and keep checking the rest."},
     ]}
-    # Expected compilation (Rule Language 1.7):
-    #  R-FRZ : all[counterparty.is_new eq true, event.counterparty.bank eq "Shadow Bank"]
-    #          -> DECLINE MULE_ACTIVITY, freeze, stop
-    #  R-HOLD: all[event.amount gte 5000, f.out_count_30m lte 5]
-    #          -> HOLD SOCIAL_ENGINEERING_SCAM, continue
+
     # facts on every rule-engine event: counterparty.is_new and f.out_count_30m
     res = post(start(s, [("A-1", "C-1", 100000), ("A-2", "C-2", 10000)], rules, cap=1))
     check_ack(f"SESSION_START with 2 English rules compiled ({res[2]:.1f}s)", res)
     if res[0] == 422:
         print("  !! the server could not compile the rules; the checks below will fail")
 
-    # seq 2, 22:01, 6000 to a known payee: R-HOLD -> HOLD; capacity hour 22: 0 of 1 used.
-    # Available 100000 - 6000 reserved = 94000.
+
     check_body("seq 2 HOLD by R-HOLD", post(transfer(s, 2, 1, 6000, payee="X-1")),
                decision="HOLD", reason_codes=["SOCIAL_ENGINEERING_SCAM"], matched_rules=["R-HOLD"],
                actions=[], balance_after=94000,
                facts_={"counterparty.is_new": False, "f.out_count_30m": 0})
-    # seq 3, 22:02, 7000: R-HOLD again, but hour 22 capacity (1) is used -> APPROVE (10.3).
-    # 94000 - 7000 = 87000. out_count_30m: seq 2 is 1 min before -> 1.
+ 
     check_body("seq 3 second HOLD same hour -> APPROVE HOLD_CAPACITY_EXCEEDED",
                post(transfer(s, 3, 2, 7000, payee="X-2")), decision="APPROVE",
                reason_codes=["HOLD_CAPACITY_EXCEEDED"], matched_rules=["R-HOLD"], actions=[],
                balance_after=87000, facts_={"counterparty.is_new": False, "f.out_count_30m": 1})
-    # seq 4, 23:05, 8000: new Dhaka hour -> capacity again -> HOLD. 87000 - 8000 = 79000.
-    # out_count_30m: window [22:35, 23:05]; seqs 2, 3 were at 22:01/22:02 -> 0.
+
     check_body("seq 4 HOLD in the next hour", post(transfer(s, 4, 65, 8000, payee="X-3")),
                decision="HOLD", reason_codes=["SOCIAL_ENGINEERING_SCAM"], matched_rules=["R-HOLD"],
                balance_after=79000, facts_={"counterparty.is_new": False, "f.out_count_30m": 0})
@@ -406,8 +393,7 @@ def scenario_rules_update_burst():
              "text": f"If the amount is more than 1000 Taka and the payee's name is something other "
                      f"than \"nobody-{RUN}\", decline it as a social engineering scam and don't "
                      f"check any further rules."}]})
-    # Expected: all[event.amount gt 1000, event.counterparty.name neq "nobody-<run>"]
-    # Burst: seqs 3..12 sent 50 ms after the update; odd seqs 2000 (declined), even 500.
+
     jobs = [(0, update)] + [(0.05, transfer(s, seq, seq, 2000 if seq % 2 else 500))
                             for seq in range(3, 13)]
     started = time.monotonic()

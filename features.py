@@ -21,9 +21,7 @@ from typing import Callable
 MONEY_OUT = frozenset({"TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"})
 
 
-# =============================================================================
 # Small helpers
-# =============================================================================
 
 def json_type(v) -> str:
     """The JSON type of a value. Rule Language 1.4: booleans are not numbers."""
@@ -64,12 +62,6 @@ def is_number(v) -> bool:
     return json_type(v) == "number"
 
 
-# =============================================================================
-# 1. Event fields: event.<path>   (Rule Language 1.5 item 1, keyword table "Event fields")
-# =============================================================================
-
-# Only these paths are keywords. Anything else (event.session_id, event.ts, unknown
-# extra fields) is not in the table and therefore counts as missing (Rule Language 1.5).
 EVENT_KEYWORDS = frozenset("event." + p for p in [
     "type", "amount", "account_id",
     "customer.id", "customer.segment", "customer.age_band", "customer.account_age_days",
@@ -91,9 +83,7 @@ def event_field(event: dict, name: str):
     return get_path(event, name[len("event."):])
 
 
-# =============================================================================
 # 2. Built-in facts   (Rule Language 1.5 item 2)
-# =============================================================================
 
 def _account_balance(event, night):
     # Available balance just before this event. Money-out only.
@@ -184,9 +174,7 @@ BUILTINS: dict[str, Callable] = {
 }
 
 
-# =============================================================================
 # 3. Features: f.<name>   (Rule Language 1.6 and the keyword table)
-# =============================================================================
 
 @dataclass(frozen=True)
 class Feature:
@@ -328,9 +316,7 @@ def compute_feature(spec: Feature, event: dict, night):
     raise ValueError(f"unknown aggregation {spec.agg}")
 
 
-# =============================================================================
 # Facts output   (Problem Statement 8.2 "facts")
-# =============================================================================
 
 def is_output_keyword(name: str) -> bool:
     """Built-ins and features go into "facts"; event.* fields and unknown names never do."""

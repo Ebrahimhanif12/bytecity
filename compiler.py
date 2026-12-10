@@ -67,9 +67,7 @@ class CompiledRuleset:
 EMPTY_RULESET = CompiledRuleset(None, {"decision": "APPROVE", "reason": "NONE"}, [])
 
 
-# =============================================================================
 # Ruleset level
-# =============================================================================
 
 def read_default(raw: dict) -> dict:
     d = raw["default"]
@@ -122,9 +120,8 @@ def default_only(raw) -> CompiledRuleset:
         return EMPTY_RULESET
 
 
-# =============================================================================
+
 # Rule text level: cache + in-flight sharing
-# =============================================================================
 
 CACHE: dict[str, dict] = {}                 # rule text -> {"when", "then", "stop"}
 IN_FLIGHT: dict[str, asyncio.Task] = {}     # rule text -> the task compiling it now
@@ -184,9 +181,7 @@ async def _compile_text_now(text: str, deadline: float) -> dict:
     raise CompileError(f"could not compile rule text: {last_error}")
 
 
-# =============================================================================
 # Outcome by regex  (Rule Language 1.7, outcome table: fixed words)
-# =============================================================================
 
 REASON_PHRASES = [
     ("account takeover", "ACCOUNT_TAKEOVER"),
@@ -240,9 +235,7 @@ def finish_outcome(outcome: dict, data: dict):
     return decision, reason, freeze, stop
 
 
-# =============================================================================
 # Validation of the LLM condition  (Rule Language 1.1, 1.3, 1.4)
-# =============================================================================
 
 def clean_condition(cond, depth: int = 1):
     if depth > MAX_DEPTH:
@@ -287,16 +280,7 @@ def clean_condition(cond, depth: int = 1):
     return {kind: cleaned}
 
 
-# =============================================================================
-# Window check  (Rule Language 1.6 item 5, 1.7 "Numbers")
-# =============================================================================
-# The desk says numbers in digits exactly as in the rule, never rounded. So a
-# windowed feature (f.out_count_10m, f.card_max_120m, ...) is only right if the
-# text names that window: "<N> minute(s)", not "<N> minutes ago" (that is a
-# "minutes since" threshold). If the text's window is not one the table defines
-# (e.g. failed logins in 15 minutes), the model may snap it to a nearby keyword
-# (f.failed_logins_20m): the window number is then not in the text, and the
-# fact becomes "undefined" (missing), as Rule Language 1.6 item 5 requires.
+
 
 WINDOW_IN_KEYWORD = re.compile(r"^f\.\w+?_(\d+)m(?:_inc)?$")
 
@@ -310,7 +294,7 @@ def window_of(fact: str) -> int | None:
 
 
 def text_names_window(text: str, minutes: int) -> bool:
-    plain = re.sub(r'"[^"]*"|\u201c[^\u201d]*\u201d', " ", text)  # quoted values are data
+    plain = re.sub(r'"[^"]*"|\u201c[^\u201d]*\u201d', " ", text)  
     pattern = rf"(?<![\d.,-]){minutes}[\s-]*minutes?\b(?!\s+ago)"
     return re.search(pattern, plain, flags=re.IGNORECASE) is not None
 
@@ -444,9 +428,8 @@ def parse_json_content(content) -> dict:
     return data
 
 
-# =============================================================================
+# 
 # The prompt: keyword table + operators + Rule Language 1.7 conventions
-# =============================================================================
 
 SYSTEM_PROMPT = r"""You translate one fraud rule of Byte City Bank from spoken English into an exact JSON condition.
 

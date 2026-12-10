@@ -40,9 +40,7 @@ def evaluate(ruleset, event: dict, night) -> EvalResult:
     return combine(matched, ruleset.default, facts)
 
 
-# =============================================================================
 # Conditions   (Rule Language 1.3)
-# =============================================================================
 
 def matches(cond, lookup) -> bool:
     """True or false, never an error. Empty all is true, empty any is false."""
@@ -59,9 +57,7 @@ def matches(cond, lookup) -> bool:
     return False
 
 
-# =============================================================================
 # Operators   (Rule Language 1.4)
-# =============================================================================
 
 def is_number(v) -> bool:
     return json_type(v) == "number"  # booleans are not numbers
@@ -128,17 +124,17 @@ def leaf(fact, op, value) -> bool:
     return False  # unknown operator
 
 
-# =============================================================================
 # Combining matched rules
-# =============================================================================
 
 def combine(matched: list, default: dict, facts: dict | None = None) -> EvalResult:
     """Combine the matched rules into one result.
 
     - no rule matched      -> the ruleset default
-    - decision             -> the most severe: DECLINE > HOLD > APPROVE
-    - reason_codes         -> reasons of the matched rules in evaluation order,
+    - decision             -> the strictest: DECLINE > HOLD > APPROVE
+    - reason_codes         -> (organizer clarification) reasons ONLY of the matched rules whose
+                              decision equals that winning decision, in evaluation order,
                               without duplicates, "NONE" dropped unless it is the only one
+    - matched_rules        -> ALL matched rules, in evaluation order
     - freeze               -> any matched DECLINE rule has freeze true (Problem Statement 10.2 step 6)
     """
     facts = facts if facts is not None else {}
@@ -149,6 +145,8 @@ def combine(matched: list, default: dict, facts: dict | None = None) -> EvalResu
 
     reasons = []
     for r in matched:
+        if r["then"]["decision"] != decision:
+            continue  # a less strict rule's reason is not reported
         if r["then"]["reason"] not in reasons:
             reasons.append(r["then"]["reason"])
     if len(reasons) > 1 and "NONE" in reasons:

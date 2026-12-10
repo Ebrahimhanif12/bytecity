@@ -87,9 +87,7 @@ def fact(name, current, history=()):
     return features.get_fact(name, current, new_night(history))
 
 
-# =============================================================================
 # Rule Language 1.4: strict types
-# =============================================================================
 
 def test_strict_type_traps():
     assert leaf(True, "eq", 1) is False          # Python: True == 1
@@ -142,9 +140,7 @@ def test_conditions():
                             {"fact": "a", "op": "eq", "value": 1}]}, lookup) is True
 
 
-# =============================================================================
 # Event fields, built-ins
-# =============================================================================
 
 def test_event_fields():
     t = transfer(at(0), memo=None)
@@ -206,9 +202,7 @@ def test_beneficiary_add_and_confirmed_fraud():
     assert features.get_fact("counterparty.confirmed_fraud", transfer(at(2), cp="X-8"), night) is False
 
 
-# =============================================================================
 # Features: windows, include-current, missing keys, distinct counts, families
-# =============================================================================
 
 def test_window_boundaries():
     now = at(30)
@@ -353,9 +347,8 @@ def test_only_listed_windows_exist():
     assert "f.out_sum_45m" not in features.FEATURES
 
 
-# =============================================================================
 # Evaluation: order, stop, facts output
-# =============================================================================
+
 
 def rule(rule_id, when, decision="HOLD", reason="NONE", stop=False, freeze=False):
     return {"id": rule_id, "when": when,
@@ -390,7 +383,7 @@ def test_order_stop_and_combine():
     result = rules.evaluate(rs, transfer(at(0)), new_night())
     assert result.matched_rules == ["A", "B", "C"]        # C stops: D never evaluated
     assert result.decision == "DECLINE"
-    assert result.reason_codes == ["MULE_ACTIVITY", "CARD_TESTING"]   # NONE dropped
+    assert result.reason_codes == ["CARD_TESTING"]   # only reasons of the winning DECLINE rules
     assert result.freeze is True
     # A stop rule that does not match has no effect.
     fixtures["C"] = rule("C", {"any": []}, "DECLINE", "CARD_TESTING", stop=True)
@@ -402,6 +395,46 @@ def test_order_stop_and_combine():
     # Only NONE reasons -> ["NONE"].
     assert rules.combine([rule("x", TRUE, "HOLD", "NONE")], {"decision": "APPROVE",
                                                               "reason": "NONE"}).reason_codes == ["NONE"]
+
+
+def test_combine_reasons_only_from_winning_decision():
+    """Organizer clarification: reason_codes come only from matched rules whose decision is the
+    winning (strictest) one; matched_rules still lists every matched rule in evaluation order."""
+    default = {"decision": "APPROVE", "reason": "NONE"}
+    # (a) HOLD rule + DECLINE rule both match -> DECLINE, only the DECLINE rule's reason
+    r = rules.combine([rule("H", TRUE, "HOLD", "MULE_ACTIVITY"),
+                       rule("D", TRUE, "DECLINE", "ACCOUNT_TAKEOVER", freeze=True)], default)
+    assert (r.decision, r.reason_codes, r.matched_rules, r.freeze) == \
+        ("DECLINE", ["ACCOUNT_TAKEOVER"], ["H", "D"], True)
+    # (b) two DECLINE rules with different reasons -> both, in evaluation order
+    r = rules.combine([rule("D2", TRUE, "DECLINE", "CARD_TESTING"),
+                       rule("H", TRUE, "HOLD", "MULE_ACTIVITY"),
+                       rule("D1", TRUE, "DECLINE", "SOCIAL_ENGINEERING_SCAM"),
+                       rule("D3", TRUE, "DECLINE", "CARD_TESTING")], default)
+    assert (r.decision, r.reason_codes, r.matched_rules) == \
+        ("DECLINE", ["CARD_TESTING", "SOCIAL_ENGINEERING_SCAM"], ["D2", "H", "D1", "D3"])
+    # (c) APPROVE rule with a reason + HOLD rule -> HOLD with only the HOLD rule's reason
+    r = rules.combine([rule("A", TRUE, "APPROVE", "DORMANT_REACTIVATION"),
+                       rule("H", TRUE, "HOLD", "ACCOUNT_TAKEOVER")], default)
+    assert (r.decision, r.reason_codes, r.matched_rules) == ("HOLD", ["ACCOUNT_TAKEOVER"], ["A", "H"])
+    # NONE among the winning rules is dropped unless it is the only one
+    r = rules.combine([rule("H1", TRUE, "HOLD", "NONE"), rule("H2", TRUE, "HOLD", "MULE_ACTIVITY")],
+                      default)
+    assert r.reason_codes == ["MULE_ACTIVITY"]
+    r = rules.combine([rule("D", TRUE, "DECLINE", "NONE"), rule("H", TRUE, "HOLD", "MULE_ACTIVITY")],
+                      default)
+    assert (r.decision, r.reason_codes) == ("DECLINE", ["NONE"])
+    # Through the pipeline: freeze still applies, matched_rules lists both
+    night = new_night()
+    night.ruleset = compiled(
+        [{"id": "H", "priority": 1, "enabled": True, "text": ""},
+         {"id": "D", "priority": 2, "enabled": True, "text": ""}],
+        {"H": rule("H", TRUE, "HOLD", "MULE_ACTIVITY"),
+         "D": rule("D", TRUE, "DECLINE", "ACCOUNT_TAKEOVER", freeze=True)})
+    status, body = night.process(transfer(at(0), amount=100))
+    assert (body["decision"], body["reason_codes"], body["matched_rules"], body["actions"],
+            body["balance_after"]) == ("DECLINE", ["ACCOUNT_TAKEOVER"], ["H", "D"],
+                                       [{"type": "FREEZE", "account_id": "A-1"}], 50000)
 
 
 def test_facts_output():
